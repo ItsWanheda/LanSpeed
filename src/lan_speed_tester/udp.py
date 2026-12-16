@@ -15,6 +15,7 @@ from secrets import token_bytes
 from threading import Event, Thread
 
 from .diagnostics import LatencyStatistics
+from .validation import is_finite_number
 
 UDP_MAGIC = b"LSUD"
 UDP_SESSION_BYTES = 8
@@ -187,10 +188,10 @@ def run_udp_probe_test(
         raise ValueError(
             f"probe_count must be between 1 and {MAX_UDP_PROBE_COUNT}"
         )
-    if not 0 < interval_seconds <= 10:
-        raise ValueError("interval_seconds must be greater than 0 and at most 10")
-    if not 0.05 <= timeout_seconds <= 30:
-        raise ValueError("timeout_seconds must be between 0.05 and 30")
+    if not is_finite_number(interval_seconds) or not 0 < interval_seconds <= 10:
+        raise ValueError("interval_seconds must be finite, greater than 0, and at most 10")
+    if not is_finite_number(timeout_seconds) or not 0.05 <= timeout_seconds <= 30:
+        raise ValueError("timeout_seconds must be finite and between 0.05 and 30")
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     sock.connect((host, port))

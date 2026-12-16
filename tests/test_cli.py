@@ -8,6 +8,9 @@ class CLITests(unittest.TestCase):
         args = build_parser().parse_args(["server"])
         self.assertEqual(args.host, "0.0.0.0")
         self.assertEqual(args.port, 8765)
+        self.assertEqual(args.max_clients, 16)
+        self.assertEqual(args.max_transfer_seconds, 120.0)
+        self.assertEqual(args.max_transfer_bytes, 8 * 1024 * 1024 * 1024)
 
     def test_test_defaults(self):
         args = build_parser().parse_args(["test", "192.168.1.10"])

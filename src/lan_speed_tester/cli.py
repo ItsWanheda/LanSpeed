@@ -21,7 +21,12 @@ from .diagnostics import LatencyStatistics
 from .history import HistoryStore
 from .interfaces import discover_interfaces
 from .metrics import format_bytes, format_mbps, format_mbs
-from .server import run_server
+from .server import (
+    DEFAULT_MAX_CLIENTS,
+    DEFAULT_MAX_TRANSFER_BYTES,
+    DEFAULT_MAX_TRANSFER_DURATION,
+    run_server,
+)
 from .udp import (
     DEFAULT_UDP_INTERVAL_SECONDS,
     DEFAULT_UDP_PROBE_COUNT,
@@ -60,6 +65,18 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_PORT,
         help=f"TCP and UDP port (default: {DEFAULT_PORT}).",
+    )
+    server_parser.add_argument(
+        "--max-clients", type=int, default=DEFAULT_MAX_CLIENTS,
+        help=f"Maximum simultaneous TCP clients (default: {DEFAULT_MAX_CLIENTS}).",
+    )
+    server_parser.add_argument(
+        "--max-transfer-seconds", type=float, default=DEFAULT_MAX_TRANSFER_DURATION,
+        help=f"Maximum transfer duration in seconds (default: {DEFAULT_MAX_TRANSFER_DURATION:g}).",
+    )
+    server_parser.add_argument(
+        "--max-transfer-bytes", type=int, default=DEFAULT_MAX_TRANSFER_BYTES,
+        help=f"Maximum bytes per transfer (default: {DEFAULT_MAX_TRANSFER_BYTES}).",
     )
 
     test_parser = subparsers.add_parser(
@@ -259,7 +276,13 @@ def run_server_command(args: argparse.Namespace) -> int:
     """Run the TCP and UDP server command."""
 
     try:
-        run_server(host=args.host, port=args.port)
+        run_server(
+            host=args.host,
+            port=args.port,
+            max_clients=args.max_clients,
+            max_transfer_duration=args.max_transfer_seconds,
+            max_transfer_bytes=args.max_transfer_bytes,
+        )
     except (OSError, ValueError) as exc:
         print(f"Error: could not start server: {exc}", file=sys.stderr)
         return 1

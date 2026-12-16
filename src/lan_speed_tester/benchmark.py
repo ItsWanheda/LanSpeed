@@ -16,6 +16,7 @@ from .client import (
     LANSpeedClient,
 )
 from .metrics import TransferMetrics
+from .validation import is_finite_number
 
 
 MAX_BENCHMARK_STREAMS = 32
@@ -219,8 +220,10 @@ def run_multi_stream_benchmark(
         raise ValueError(
             f"stream_count must be between 1 and {MAX_BENCHMARK_STREAMS}"
         )
-    if duration_seconds <= 0:
-        raise ValueError("duration_seconds must be greater than zero")
+    if not is_finite_number(duration_seconds) or duration_seconds <= 0:
+        raise ValueError("duration_seconds must be finite and greater than zero")
+    if not is_finite_number(timeout) or timeout <= 0:
+        raise ValueError("timeout must be finite and greater than zero")
 
     config = ClientConfig(
         host=host,
@@ -342,10 +345,10 @@ def run_benchmark_suite(
         raise ValueError(
             f"repeat_count must be between 1 and {MAX_BENCHMARK_REPEATS}"
         )
-    if duration <= 0:
-        raise ValueError("duration_seconds must be greater than zero")
-    if timeout <= 0:
-        raise ValueError("timeout must be greater than zero")
+    if not is_finite_number(duration) or duration <= 0:
+        raise ValueError("duration_seconds must be finite and greater than zero")
+    if not is_finite_number(timeout) or timeout <= 0:
+        raise ValueError("timeout must be finite and greater than zero")
 
     runs: list[MultiStreamBenchmarkResult] = []
 

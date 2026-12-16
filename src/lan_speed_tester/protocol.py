@@ -46,7 +46,7 @@ from dataclasses import dataclass
 from typing import Any
 
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 
 COMMAND_HELLO = "HELLO"
 COMMAND_LATENCY = "LATENCY"
@@ -78,14 +78,22 @@ class ControlMessage:
     def encode(self) -> bytes:
         """Encode the message into a length-prefixed payload."""
 
-        payload = json.dumps(
-            {
-                "version": PROTOCOL_VERSION,
-                "command": self.command,
-                "data": self.data,
-            },
-            separators=(",", ":"),
-        ).encode("utf-8")
+        if not isinstance(self.command, str) or not self.command or len(self.command) > 64:
+            raise ProtocolError("Invalid control command")
+        if not isinstance(self.data, dict):
+            raise ProtocolError("Message data must be an object")
+        try:
+            payload = json.dumps(
+                {
+                    "version": PROTOCOL_VERSION,
+                    "command": self.command,
+                    "data": self.data,
+                },
+                separators=(",", ":"),
+                allow_nan=False,
+            ).encode("utf-8")
+        except (TypeError, ValueError) as exc:
+            raise ProtocolError("Control message contains unsupported or non-finite data") from exc
 
         if len(payload) > MAX_CONTROL_MESSAGE:
             raise ProtocolError(
@@ -106,11 +114,14 @@ class ControlMessage:
 
         try:
             message = json.loads(
-                payload.decode("utf-8")
+                payload.decode("utf-8"),
+                parse_constant=lambda value: (_ for _ in ()).throw(
+                    ValueError(f"Non-finite JSON number: {value}")
+                ),
             )
         except (
             UnicodeDecodeError,
-            json.JSONDecodeError,
+            ValueError,
         ) as exc:
             raise ProtocolError(
                 "Invalid control message"
@@ -131,7 +142,7 @@ class ControlMessage:
         command = message.get("command")
         data = message.get("data", {})
 
-        if not isinstance(command, str):
+        if not isinstance(command, str) or not command or len(command) > 64:
             raise ProtocolError(
                 "Missing or invalid command"
             )

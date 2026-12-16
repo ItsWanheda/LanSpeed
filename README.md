@@ -163,6 +163,24 @@ The default server listener is:
 
 This means the server listens on all available network interfaces on TCP port `8765`.
 
+### Server Resource Limits
+
+LANSpeed applies server-side safeguards to keep a test from consuming unbounded resources:
+
+| Setting | Default | Server option |
+| --- | ---: | --- |
+| Concurrent TCP clients | 16 | `--max-clients` |
+| Maximum transfer duration | 120 seconds | `--max-transfer-seconds` |
+| Maximum bytes per transfer | 8 GiB | `--max-transfer-bytes` |
+
+For example, to allow up to 8 simultaneous clients and cap each transfer at 30 seconds and 2 GiB:
+
+```powershell
+py -m lan_speed_tester server --max-clients 8 --max-transfer-seconds 30 --max-transfer-bytes 2147483648
+```
+
+These limits apply independently to each upload or download. The server rejects transfer requests with non-finite or out-of-policy values.
+
 ### Supported Platforms
 
 | Platform                | Status |
@@ -683,6 +701,8 @@ A timeout can indicate:
 
 Make sure the client and server are running compatible versions of LANSpeed.
 
+LANSpeed `0.5.0` uses TCP protocol version 2. Upgrade the client and server together; `0.4.x` peers are not wire-compatible with this release.
+
 Protocol changes should always be tested on **both sides**.
 
 ---
@@ -741,6 +761,15 @@ If two devices can access the Internet but cannot communicate directly, check th
 * [x] Standalone HTML reports
 * [x] Network interface discovery
 * [x] Platform-aware local IP and interface details (with optional psutil support)
+
+## ✅ v0.5.0 — Server Hardening & Protocol Reliability
+
+* [x] Enforce configurable concurrent-client limits
+* [x] Enforce per-transfer duration and byte limits
+* [x] Reject malformed and non-finite control data
+* [x] Verify upload and download byte counts
+* [x] Add regression coverage for resource limits and interrupted transfers
+* [x] Upgrade framed TCP protocol to version 2
 
 The roadmap is subject to change as LANSpeed develops.
 

@@ -19,8 +19,10 @@ Protocol:
 
 from __future__ import annotations
 
+import math
 import socket
 import threading
+import time
 from typing import Optional
 
 from .udp import UDPEchoServer
@@ -47,6 +49,10 @@ DEFAULT_HOST = "0.0.0.0"
 DEFAULT_PORT = 8765
 DEFAULT_CHUNK_SIZE = 1024 * 1024
 SOCKET_TIMEOUT = 30.0
+DEFAULT_MAX_CLIENTS = 16
+DEFAULT_MAX_TRANSFER_DURATION = 120.0
+DEFAULT_MAX_TRANSFER_BYTES = 8 * 1024 * 1024 * 1024
+UPLOAD_COMPLETION_GRACE = 2.0
 
 
 class LANSpeedServer:
@@ -57,19 +63,32 @@ class LANSpeedServer:
         host: str = DEFAULT_HOST,
         port: int = DEFAULT_PORT,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
+        max_clients: int = DEFAULT_MAX_CLIENTS,
+        max_transfer_duration: float = DEFAULT_MAX_TRANSFER_DURATION,
+        max_transfer_bytes: int = DEFAULT_MAX_TRANSFER_BYTES,
     ) -> None:
         if not 0 <= port <= 65535:
             raise ValueError("port must be between 0 and 65535")
 
-        if chunk_size <= 0:
-            raise ValueError("chunk_size must be greater than zero")
-
-        if chunk_size > MAX_TRANSFER_CHUNK:
-            raise ValueError("chunk_size is too large")
-
+        if type(chunk_size) is not int or not 0 < chunk_size <= MAX_TRANSFER_CHUNK:
+            raise ValueError("chunk_size must be an integer within the protocol limit")
+        if type(max_clients) is not int or not 1 <= max_clients <= 256:
+            raise ValueError("max_clients must be between 1 and 256")
+        if type(max_transfer_bytes) is not int or max_transfer_bytes < 1:
+            raise ValueError("max_transfer_bytes must be a positive integer")
+        if (
+            type(max_transfer_duration) not in (int, float)
+            or not math.isfinite(max_transfer_duration)
+            or max_transfer_duration <= 0
+        ):
+            raise ValueError("max_transfer_duration must be finite and greater than zero")
         self.host = host
         self.port = port
         self.chunk_size = chunk_size
+        self.max_clients = max_clients
+        self.max_transfer_duration = float(max_transfer_duration)
+        self.max_transfer_bytes = max_transfer_bytes
+        self._client_slots = threading.BoundedSemaphore(max_clients)
 
         self._server_socket: Optional[socket.socket] = None
         self._udp_server: Optional[UDPEchoServer] = None
@@ -90,7 +109,7 @@ class LANSpeedServer:
         )
 
         server_socket.bind((self.host, self.port))
-        server_socket.listen(16)
+        server_socket.listen(self.max_clients)
         server_socket.settimeout(1.0)
 
         # TCP and UDP use separate transport namespaces, so both services
@@ -129,12 +148,23 @@ class LANSpeedServer:
                         raise
                     break
 
+                if not self._client_slots.acquire(blocking=False):
+                    try:
+                        send_control(
+                            conn,
+                            RESPONSE_ERROR,
+                            {"message": "Server is at maximum concurrent client capacity"},
+                        )
+                    except OSError:
+                        pass
+                    finally:
+                        conn.close()
+                    continue
                 thread = threading.Thread(
-                    target=self.handle_client,
+                    target=self._handle_client_slot,
                     args=(conn, address),
                     daemon=True,
                 )
-
                 thread.start()
 
         except KeyboardInterrupt:
@@ -142,6 +172,13 @@ class LANSpeedServer:
 
         finally:
             self.stop()
+
+    def _handle_client_slot(self, conn: socket.socket, address) -> None:
+        """Run one client handler and always release its concurrency slot."""
+        try:
+            self.handle_client(conn, address)
+        finally:
+            self._client_slots.release()
 
     def stop(self) -> None:
         """Stop the server."""
@@ -267,184 +304,128 @@ class LANSpeedServer:
             },
         )
 
-    def handle_download(
-        self,
-        conn: socket.socket,
-        data: dict,
-    ) -> None:
-        """Send framed download data."""
-
-        duration = float(
-            data.get("duration", 0)
-        )
-
-        chunk_size = int(
-            data.get(
-                "chunk_size",
-                self.chunk_size,
-            )
-        )
-
-        if duration <= 0:
-            raise ProtocolError(
-                "Invalid download duration"
-            )
-
-        if not 0 < chunk_size <= MAX_TRANSFER_CHUNK:
-            raise ProtocolError(
-                "Invalid download chunk size"
-            )
-
-        send_control(
-            conn,
-            RESPONSE_READY,
-            {
-                "type": "download",
-                "chunk_size": chunk_size,
-            },
-        )
-
-        payload = b"\x00" * chunk_size
-
-        import time
-
-        start = time.perf_counter()
-
-        while (
-            time.perf_counter() - start
-            < duration
+    def _validated_duration(self, data: dict, operation: str) -> float:
+        """Validate a requested transfer duration against server policy."""
+        duration = data.get("duration")
+        if (
+            type(duration) not in (int, float)
+            or not math.isfinite(duration)
+            or duration <= 0
+            or duration > self.max_transfer_duration
         ):
-            conn.sendall(
-                len(payload).to_bytes(
-                    4,
-                    byteorder="big",
-                    signed=False,
-                )
-            )
-
-            conn.sendall(payload)
-
-        # End-of-transfer marker.
-        conn.sendall(
-            (0).to_bytes(
-                4,
-                byteorder="big",
-                signed=False,
-            )
-        )
-
-    def handle_upload(
-        self,
-        conn: socket.socket,
-        data: dict,
-    ) -> None:
-        """
-        Receive framed upload data.
-
-        Each chunk is:
-
-            [4-byte length][data]
-
-        The transfer ends with:
-
-            [4-byte zero]
-
-        After the zero marker the client sends
-        the normal framed DONE control message.
-        """
-
-        duration = float(
-            data.get("duration", 0)
-        )
-
-        if duration <= 0:
             raise ProtocolError(
-                "Invalid upload duration"
+                f"Invalid {operation} duration; it must be finite, positive, "
+                f"and no greater than {self.max_transfer_duration:g} seconds"
             )
+        return float(duration)
 
-        send_control(
-            conn,
-            RESPONSE_READY,
-            {
-                "type": "upload",
-            },
-        )
+    def handle_download(self, conn: socket.socket, data: dict) -> None:
+        """Send a bounded framed download and acknowledge its exact byte count."""
+        duration = self._validated_duration(data, "download")
+        requested_chunk_size = data.get("chunk_size", self.chunk_size)
+        if type(requested_chunk_size) is not int or not 0 < requested_chunk_size <= MAX_TRANSFER_CHUNK:
+            raise ProtocolError("Invalid download chunk size")
+        send_control(conn, RESPONSE_READY, {
+            "type": "download",
+            "chunk_size": requested_chunk_size,
+            "max_bytes": self.max_transfer_bytes,
+        })
 
         total_bytes = 0
+        started = time.perf_counter()
+        payload = b"\x00" * requested_chunk_size
+        while time.perf_counter() - started < duration and total_bytes < self.max_transfer_bytes:
+            current_size = min(len(payload), self.max_transfer_bytes - total_bytes)
+            chunk = payload[:current_size]
+            conn.sendall(current_size.to_bytes(4, "big", signed=False) + chunk)
+            total_bytes += current_size
 
-        while True:
-            raw_size = recv_exact(
-                conn,
-                4,
-            )
+        elapsed = time.perf_counter() - started
+        conn.sendall((0).to_bytes(4, "big", signed=False))
+        send_control(conn, RESPONSE_DONE, {
+            "type": "download",
+            "bytes": total_bytes,
+            "limit_reached": total_bytes >= self.max_transfer_bytes,
+            "elapsed_seconds": elapsed,
+        })
 
-            chunk_size = int.from_bytes(
-                raw_size,
-                byteorder="big",
-                signed=False,
-            )
+    def handle_upload(self, conn: socket.socket, data: dict) -> None:
+        """Receive a bounded upload and verify the client completion byte count."""
+        duration = self._validated_duration(data, "upload")
+        send_control(conn, RESPONSE_READY, {
+            "type": "upload",
+            "max_bytes": self.max_transfer_bytes,
+            "duration_seconds": duration,
+        })
 
-            # Zero-length chunk terminates
-            # the raw upload stream.
-            if chunk_size == 0:
-                break
+        total_bytes = 0
+        deadline = time.monotonic() + duration + UPLOAD_COMPLETION_GRACE
+        original_timeout = SOCKET_TIMEOUT
+        conn.settimeout(min(original_timeout, duration + UPLOAD_COMPLETION_GRACE))
+        try:
+            while True:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ProtocolError("Upload exceeded its server-enforced duration limit")
+                conn.settimeout(min(original_timeout, remaining))
+                try:
+                    raw_size = recv_exact(conn, 4)
+                except socket.timeout as exc:
+                    raise ProtocolError("Upload exceeded its server-enforced duration limit") from exc
 
-            if chunk_size > MAX_TRANSFER_CHUNK:
+                chunk_size = int.from_bytes(raw_size, "big", signed=False)
+                if chunk_size == 0:
+                    break
+                if chunk_size > MAX_TRANSFER_CHUNK:
+                    raise ProtocolError("Client sent an oversized upload chunk")
+                if total_bytes + chunk_size > self.max_transfer_bytes:
+                    raise ProtocolError("Upload exceeds the server byte limit")
+                try:
+                    chunk = recv_exact(conn, chunk_size)
+                except socket.timeout as exc:
+                    raise ProtocolError("Upload chunk was interrupted or exceeded its time limit") from exc
+                total_bytes += len(chunk)
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProtocolError("Upload exceeded its server-enforced duration limit")
+            conn.settimeout(min(original_timeout, remaining))
+            done_message = recv_control(conn)
+            if done_message.command != RESPONSE_DONE:
+                raise ProtocolError("Expected DONE after upload")
+            client_bytes = done_message.data.get("bytes")
+            if type(client_bytes) is not int or client_bytes != total_bytes:
                 raise ProtocolError(
-                    "Client sent an oversized upload chunk"
+                    f"Upload byte-count mismatch: client reported {client_bytes!r}, "
+                    f"server received {total_bytes}"
                 )
-
-            chunk = recv_exact(
-                conn,
-                chunk_size,
-            )
-
-            total_bytes += len(chunk)
-
-        # The raw upload stream is finished.
-        #
-        # NOW read the framed DONE control message.
-        done_message = recv_control(conn)
-
-        if done_message.command != RESPONSE_DONE:
-            raise ProtocolError(
-                "Expected DONE after upload"
-            )
-
-        client_bytes = done_message.data.get(
-            "bytes"
-        )
-
-        if client_bytes is not None:
-            try:
-                client_bytes = int(client_bytes)
-            except (TypeError, ValueError):
-                client_bytes = None
-
-        print(
-            f"Upload complete: "
-            f"{total_bytes:,} bytes"
-        )
-
-        send_control(
-            conn,
-            RESPONSE_DONE,
-            {
+            send_control(conn, RESPONSE_DONE, {
                 "type": "upload",
                 "bytes": total_bytes,
-            },
-        )
+                "limit_reached": total_bytes >= self.max_transfer_bytes,
+            })
+        finally:
+            try:
+                conn.settimeout(original_timeout)
+            except OSError:
+                pass
 
 
 def run_server(
     host: str = DEFAULT_HOST,
     port: int = DEFAULT_PORT,
+    max_clients: int = DEFAULT_MAX_CLIENTS,
+    max_transfer_duration: float = DEFAULT_MAX_TRANSFER_DURATION,
+    max_transfer_bytes: int = DEFAULT_MAX_TRANSFER_BYTES,
 ) -> None:
     """Run the LANSpeed server."""
 
     server = LANSpeedServer(
         host=host,
         port=port,
+        max_clients=max_clients,
+        max_transfer_duration=max_transfer_duration,
+        max_transfer_bytes=max_transfer_bytes,
     )
 
     server.start()

@@ -73,3 +73,8 @@ Do not create a public release tag before the corresponding release has passed r
 | `0.2.0` | Network diagnostics: UDP packet loss, RTT jitter, repeated TCP latency, and statistics |
 | `0.3.0` | Advanced benchmarking: multi-stream tests, repeat runs, profiles, and live progress |
 | `0.4.0` | Reporting and intelligence: local history, comparisons, exports, HTML reports, and interface discovery |
+
+
+## Automated GitHub Release
+
+After CI passes and the package/runtime versions plus changelog agree, a maintainer can publish a release from **Actions → Publish Release → Run workflow**. Supply the version without the `v` prefix and select the target branch or commit. The workflow re-runs the regression suite, builds wheel and source distributions, creates the matching Git tag, and publishes a GitHub Release with both distribution files attached.

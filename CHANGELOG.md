@@ -6,6 +6,36 @@ The format is inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0
 
 ---
 
+## [0.5.0] — 2026-12-15
+
+> 🛡️ **Server Hardening & Protocol Reliability**
+
+This release introduces bounded server resource usage, stricter input validation, and verified transfer completion.
+
+### Added
+* Configurable concurrent-client limit (default: 16).
+* Configurable maximum transfer duration (default: 120 seconds).
+* Configurable maximum bytes per upload or download (default: 8 GiB).
+* CLI server options for all three resource limits.
+* Transfer-completion acknowledgements containing server-reported byte counts.
+* Regression tests for saturation, transfer limits, malformed messages, invalid numeric values, and interrupted frames.
+
+### Security & Reliability
+* Reject NaN and infinite numeric configuration/control values.
+* Reject malformed control commands and non-finite JSON constants.
+* Verify client-reported upload bytes against bytes received by the server.
+* Verify server-reported upload/download byte counts on the client.
+* Bound worker threads using a semaphore; excess connections receive a protocol error and are closed.
+* Use TCP protocol version 2. Existing 0.4.x clients and servers are not wire-compatible; upgrade both endpoints together.
+
+### Packaging
+* Bump package and runtime version to `0.5.0`.
+* Replace the deprecated setuptools license table with the SPDX-compatible string `"MIT"`.
+
+### Testing
+* Expand automated coverage for security limits and protocol failures.
+* CI validates Python 3.10 through 3.14, source compilation, unit/integration tests, and CLI version output.
+
 ## [0.4.0] — 2026-11-13
 
 > 🗂️ **Reporting & Network Intelligence**
@@ -407,3 +437,5 @@ Changes made after `v0.1.0` and before the next release will be documented here.
 [0.3.0]: https://github.com/ItsWanheda/lanspeed/releases/tag/v0.3.0
 
 [0.4.0]: https://github.com/ItsWanheda/lanspeed/releases/tag/v0.4.0
+
+[0.5.0]: https://github.com/ItsWanheda/lanspeed/releases/tag/v0.5.0

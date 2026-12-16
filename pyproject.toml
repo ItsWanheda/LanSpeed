@@ -4,11 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lanspeed"
-version = "0.4.0"
+version = "0.5.0"
 description = "A lightweight LAN diagnostics, benchmarking, and reporting toolkit."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
 authors = [
     { name = "ItsWanheda" }
 ]
