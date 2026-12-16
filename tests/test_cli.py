@@ -11,6 +11,10 @@ class CLITests(unittest.TestCase):
         self.assertEqual(args.max_clients, 16)
         self.assertEqual(args.max_transfer_seconds, 120.0)
         self.assertEqual(args.max_transfer_bytes, 8 * 1024 * 1024 * 1024)
+        self.assertIsNone(args.tls_certfile)
+        self.assertIsNone(args.tls_keyfile)
+        self.assertFalse(args.require_auth)
+        self.assertFalse(args.disable_udp)
 
     def test_test_defaults(self):
         args = build_parser().parse_args(["test", "192.168.1.10"])
@@ -58,6 +62,31 @@ class CLITests(unittest.TestCase):
         self.assertEqual(args.streams, 6)
         self.assertEqual(args.repeat, 2)
         self.assertEqual(args.duration, 1.5)
+
+    def test_tcp_security_options(self):
+        args = build_parser().parse_args([
+            "test", "192.168.1.10",
+            "--tls", "--tls-ca-file", "lan-ca.pem",
+            "--tls-server-name", "lan-server",
+            "--auth",
+        ])
+        self.assertTrue(args.tls)
+        self.assertEqual(args.tls_ca_file, "lan-ca.pem")
+        self.assertEqual(args.tls_server_name, "lan-server")
+        self.assertTrue(args.auth)
+
+    def test_server_tls_and_auth_options(self):
+        args = build_parser().parse_args([
+            "server",
+            "--tls-certfile", "server-cert.pem",
+            "--tls-keyfile", "server-key.pem",
+            "--require-auth",
+            "--disable-udp",
+        ])
+        self.assertEqual(args.tls_certfile, "server-cert.pem")
+        self.assertEqual(args.tls_keyfile, "server-key.pem")
+        self.assertTrue(args.require_auth)
+        self.assertTrue(args.disable_udp)
 
 
 if __name__ == "__main__":

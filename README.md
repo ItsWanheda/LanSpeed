@@ -182,6 +182,49 @@ py -m lan_speed_tester server --max-clients 8 --max-transfer-seconds 30 --max-tr
 
 These limits apply independently to each upload or download. The server rejects transfer requests with non-finite or out-of-policy values.
 
+### Optional TLS and Client Authentication
+
+LANSpeed 0.6.0 can encrypt TCP control and transfer traffic with TLS. The client always validates the server certificate and hostname; there is no insecure certificate-bypass option.
+
+Start the server with a certificate and private key:
+
+```powershell
+py -m lan_speed_tester server --tls-certfile .\server-cert.pem --tls-keyfile .\server-key.pem
+```
+
+Connect using the system trust store or provide a private CA/certificate PEM file:
+
+```powershell
+py -m lan_speed_tester test 192.168.1.34 --tls
+```
+
+For a private LAN certificate that is not in the operating-system trust store:
+
+```powershell
+py -m lan_speed_tester test 192.168.1.34 --tls --tls-ca-file .\server-cert.pem --tls-server-name localhost
+```
+
+Client authentication is optional and uses a shared token carried only inside the verified TLS connection. Set the same token in the `LANSPEED_AUTH_TOKEN` environment variable on the server and client. Use a randomly generated token of at least 32 ASCII characters; do not put it directly on the command line.
+
+Server:
+
+```powershell
+$env:LANSPEED_AUTH_TOKEN = "<same-strong-random-token>"
+py -m lan_speed_tester server --tls-certfile .\server-cert.pem --tls-keyfile .\server-key.pem --require-auth --disable-udp
+```
+
+Client:
+
+```powershell
+$env:LANSPEED_AUTH_TOKEN = "<same-strong-random-token>"
+py -m lan_speed_tester test 192.168.1.34 --tls --tls-ca-file .\server-cert.pem --tls-server-name localhost --auth
+```
+
+The `--auth` option requests token authentication; the client refuses to send a token without TLS. The server refuses to start authenticated mode without TLS, and authenticated mode requires `--disable-udp`.
+
+**UDP boundary:** UDP diagnostics do not use TLS or this TCP authentication mechanism. Disable the UDP responder when operating in authenticated mode or whenever only encrypted/authenticated service access is required. Restrict the TCP listener with firewall rules as well.
+
+
 ### Supported Platforms
 
 | Platform                | Status |
@@ -702,7 +745,7 @@ A timeout can indicate:
 
 Make sure the client and server are running compatible versions of LANSpeed.
 
-LANSpeed `0.5.0` uses TCP protocol version 2. Upgrade the client and server together; `0.4.x` peers are not wire-compatible with this release.
+LANSpeed `0.6.0` retains TCP protocol version 2 and adds optional TLS plus token authentication. `0.5.0` peers remain compatible only when TLS and authentication are not enabled.
 
 Protocol changes should always be tested on **both sides**.
 
@@ -771,6 +814,15 @@ If two devices can access the Internet but cannot communicate directly, check th
 * [x] Verify upload and download byte counts
 * [x] Add regression coverage for resource limits and interrupted transfers
 * [x] Upgrade framed TCP protocol to version 2
+
+## ✅ v0.6.0 — Transport Security
+
+* [x] Optional TLS 1.2+ for TCP connections
+* [x] Strict server certificate and hostname verification on clients
+* [x] Optional shared-token client authentication over TLS
+* [x] Require HELLO authentication before accepting any TCP command
+* [x] Disable plaintext UDP diagnostics in authenticated mode
+* [x] Add TLS, authentication, and handshake regression tests
 
 The roadmap is subject to change as LANSpeed develops.
 

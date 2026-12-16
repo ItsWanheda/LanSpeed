@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import threading
@@ -33,6 +34,43 @@ from .udp import (
     DEFAULT_UDP_TIMEOUT_SECONDS,
     run_udp_probe_test,
 )
+
+
+def _add_client_security_arguments(command_parser: argparse.ArgumentParser) -> None:
+    """Add strict TLS verification options shared by TCP client commands."""
+    command_parser.add_argument(
+        "--tls",
+        action="store_true",
+        help="Encrypt the TCP connection and verify the server certificate.",
+    )
+    command_parser.add_argument(
+        "--tls-ca-file",
+        default=None,
+        help="PEM CA/certificate file to trust (also enables TLS).",
+    )
+    command_parser.add_argument(
+        "--auth",
+        action="store_true",
+        help="Authenticate using LANSPEED_AUTH_TOKEN (requires TLS).",
+    )
+    command_parser.add_argument(
+        "--tls-server-name",
+        default=None,
+        help="Expected certificate hostname; defaults to the server host argument.",
+    )
+
+
+def _client_security_kwargs(args: argparse.Namespace) -> dict:
+    """Build client security options without exposing tokens in process args."""
+    token = os.environ.get("LANSPEED_AUTH_TOKEN") or None
+    if args.auth and not token:
+        raise ValueError("Set LANSPEED_AUTH_TOKEN before using --auth.")
+    return {
+        "tls_enabled": bool(args.tls or args.tls_ca_file),
+        "ca_file": args.tls_ca_file,
+        "server_hostname": args.tls_server_name,
+        "auth_token": token if args.auth else None,
+    }
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -78,6 +116,18 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-transfer-bytes", type=int, default=DEFAULT_MAX_TRANSFER_BYTES,
         help=f"Maximum bytes per transfer (default: {DEFAULT_MAX_TRANSFER_BYTES}).",
     )
+    server_parser.add_argument("--tls-certfile", default=None, help="PEM server certificate chain.")
+    server_parser.add_argument("--tls-keyfile", default=None, help="PEM server private key.")
+    server_parser.add_argument(
+        "--require-auth",
+        action="store_true",
+        help="Require a shared client token from the LANSPEED_AUTH_TOKEN environment variable.",
+    )
+    server_parser.add_argument(
+        "--disable-udp",
+        action="store_true",
+        help="Disable the plaintext UDP diagnostics responder.",
+    )
 
     test_parser = subparsers.add_parser(
         "test",
@@ -112,6 +162,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print the result as JSON.",
     )
 
+    _add_client_security_arguments(test_parser)
+
     ping_parser = subparsers.add_parser(
         "ping",
         help="Run repeated LANSpeed TCP RTT measurements (not ICMP ping).",
@@ -141,6 +193,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Print the summary as JSON.",
     )
+
+    _add_client_security_arguments(ping_parser)
 
     udp_parser = subparsers.add_parser(
         "udp-test",
@@ -223,6 +277,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="Print all runs and aggregate summaries as JSON.",
     )
 
+    _add_client_security_arguments(benchmark_parser)
+
     history_parser = subparsers.add_parser(
         "history",
         help="Browse, compare, and export saved test results.",
@@ -275,6 +331,14 @@ def build_parser() -> argparse.ArgumentParser:
 def run_server_command(args: argparse.Namespace) -> int:
     """Run the TCP and UDP server command."""
 
+    auth_token = os.environ.get("LANSPEED_AUTH_TOKEN") if args.require_auth else None
+    if args.require_auth and not auth_token:
+        print(
+            "Error: set LANSPEED_AUTH_TOKEN to a strong shared token before starting an authenticated server.",
+            file=sys.stderr,
+        )
+        return 2
+
     try:
         run_server(
             host=args.host,
@@ -282,6 +346,10 @@ def run_server_command(args: argparse.Namespace) -> int:
             max_clients=args.max_clients,
             max_transfer_duration=args.max_transfer_seconds,
             max_transfer_bytes=args.max_transfer_bytes,
+            tls_certfile=args.tls_certfile,
+            tls_keyfile=args.tls_keyfile,
+            auth_token=auth_token,
+            enable_udp=not args.disable_udp,
         )
     except (OSError, ValueError) as exc:
         print(f"Error: could not start server: {exc}", file=sys.stderr)
@@ -331,6 +399,7 @@ def run_test_command(args: argparse.Namespace) -> int:
             progress_callback=(
                 None if args.json else _single_progress_callback(args.duration)
             ),
+            **_client_security_kwargs(args),
         )
     except KeyboardInterrupt:
         print("\nTest cancelled.")
@@ -388,6 +457,7 @@ def run_ping_command(args: argparse.Namespace) -> int:
         duration=1.0,
         chunk_size=1024,
         timeout=args.timeout,
+        **_client_security_kwargs(args),
     )
     samples: list[float] = []
     interrupted = False
@@ -566,6 +636,7 @@ def run_benchmark_command(args: argparse.Namespace) -> int:
                 if args.json
                 else _benchmark_progress_callback(duration, streams)
             ),
+            **_client_security_kwargs(args),
         )
     except KeyboardInterrupt:
         print("\nBenchmark cancelled.")

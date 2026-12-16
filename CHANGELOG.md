@@ -6,6 +6,33 @@ The format is inspired by [Keep a Changelog](https://keepachangelog.com/en/1.1.0
 
 ---
 
+## [0.6.0] — 2026-12-15
+
+> 🔐 **Transport Security & Client Authentication**
+
+This release adds optional encrypted TCP transport, verified server identity, and optional shared-token client authentication.
+
+### Added
+* Optional TLS 1.2+ for all TCP control and transfer traffic.
+* Strict client-side certificate-chain and hostname verification, using the system trust store or an explicit PEM CA file.
+* Optional shared-token client authentication during HELLO.
+* Authentication tokens are read from `LANSPEED_AUTH_TOKEN` rather than command-line arguments.
+* TLS and authentication options for the `test`, `ping`, and `benchmark` commands.
+* Server options for TLS certificates, private keys, required authentication, and disabling UDP diagnostics.
+* Require HELLO before accepting TCP diagnostic or transfer commands.
+* Regression tests for certificate verification, TLS transport, authentication success/failure, configuration validation, and handshake enforcement.
+
+### Security
+* Authentication is rejected unless TLS is enabled on both sides.
+* TLS certificate and hostname validation cannot be disabled through the CLI.
+* Shared tokens must be at least 32 ASCII characters.
+* Authenticated mode requires UDP diagnostics to be disabled because the UDP protocol does not provide TLS or token authentication.
+* HELLO message contents are no longer written to server logs.
+
+### Changed
+* Bump package and runtime version to `0.6.0`.
+* Retain TCP protocol version 2; 0.5.0 compatibility is preserved when TLS and authentication are not enabled.
+
 ## [0.5.0] — 2026-12-15
 
 > 🛡️ **Server Hardening & Protocol Reliability**
@@ -439,3 +466,5 @@ Changes made after `v0.1.0` and before the next release will be documented here.
 [0.4.0]: https://github.com/ItsWanheda/lanspeed/releases/tag/v0.4.0
 
 [0.5.0]: https://github.com/ItsWanheda/lanspeed/releases/tag/v0.5.0
+
+[0.6.0]: https://github.com/ItsWanheda/lanspeed/releases/tag/v0.6.0

@@ -19,13 +19,16 @@ Protocol:
 
 from __future__ import annotations
 
+import hmac
 import socket
+import ssl
 import threading
 import time
 from typing import Optional
 
 from .udp import UDPEchoServer
 from .validation import is_finite_number
+from .security import create_server_ssl_context, validate_auth_token
 
 from .protocol import (
     COMMAND_DOWNLOAD,
@@ -54,6 +57,7 @@ DEFAULT_MAX_CLIENTS = 16
 DEFAULT_MAX_TRANSFER_DURATION = 120.0
 DEFAULT_MAX_TRANSFER_BYTES = 8 * 1024 * 1024 * 1024
 UPLOAD_COMPLETION_GRACE = 2.0
+TLS_HANDSHAKE_TIMEOUT = 10.0
 
 
 class LANSpeedServer:
@@ -67,6 +71,10 @@ class LANSpeedServer:
         max_clients: int = DEFAULT_MAX_CLIENTS,
         max_transfer_duration: float = DEFAULT_MAX_TRANSFER_DURATION,
         max_transfer_bytes: int = DEFAULT_MAX_TRANSFER_BYTES,
+        tls_certfile: str | None = None,
+        tls_keyfile: str | None = None,
+        auth_token: str | None = None,
+        enable_udp: bool = True,
     ) -> None:
         if not 0 <= port <= 65535:
             raise ValueError("port must be between 0 and 65535")
@@ -89,6 +97,17 @@ class LANSpeedServer:
         self.max_clients = max_clients
         self.max_transfer_duration = float(max_transfer_duration)
         self.max_transfer_bytes = max_transfer_bytes
+        self.tls_context = create_server_ssl_context(tls_certfile, tls_keyfile)
+        self.auth_token = validate_auth_token(auth_token)
+        self.enable_udp = enable_udp
+        if not isinstance(enable_udp, bool):
+            raise ValueError("enable_udp must be a boolean")
+        if self.auth_token is not None and self.tls_context is None:
+            raise ValueError("Client authentication requires TLS certificate and private key files")
+        if self.auth_token is not None and self.enable_udp:
+            raise ValueError(
+                "UDP diagnostics are unauthenticated and unencrypted; disable UDP when authentication is required"
+            )
         self._client_slots = threading.BoundedSemaphore(max_clients)
 
         self._server_socket: Optional[socket.socket] = None
@@ -116,25 +135,29 @@ class LANSpeedServer:
         # TCP and UDP use separate transport namespaces, so both services
         # can safely listen on the same numeric port.
         bound_port = int(server_socket.getsockname()[1])
-        udp_server = UDPEchoServer(
-            host=self.host,
-            port=bound_port,
-        )
-
-        try:
-            udp_server.start()
-        except OSError:
-            server_socket.close()
-            raise
+        udp_server = None
+        if self.enable_udp:
+            udp_server = UDPEchoServer(
+                host=self.host,
+                port=bound_port,
+            )
+            try:
+                udp_server.start()
+            except OSError:
+                server_socket.close()
+                raise
 
         self.port = bound_port
         self._server_socket = server_socket
         self._udp_server = udp_server
         self._running = True
 
+        transport = "TCP + UDP" if self.enable_udp else "TCP only"
+        if self.tls_context is not None:
+            transport += " + TLS"
         print(
             f"LANSpeed server listening on "
-            f"{self.host}:{self.port} (TCP + UDP)"
+            f"{self.host}:{self.port} ({transport})"
         )
         print("Press Ctrl+C to stop.")
 
@@ -175,9 +198,18 @@ class LANSpeedServer:
             self.stop()
 
     def _handle_client_slot(self, conn: socket.socket, address) -> None:
-        """Run one client handler and always release its concurrency slot."""
+        """Terminate TLS, handle the connection, and always release its slot."""
         try:
+            if self.tls_context is not None:
+                conn.settimeout(TLS_HANDSHAKE_TIMEOUT)
+                conn = self.tls_context.wrap_socket(conn, server_side=True)
             self.handle_client(conn, address)
+        except (ssl.SSLError, OSError) as exc:
+            print(f"[!] Connection setup failed from {address}: {exc}")
+            try:
+                conn.close()
+            except OSError:
+                pass
         finally:
             self._client_slots.release()
 
@@ -214,19 +246,35 @@ class LANSpeedServer:
         conn.settimeout(SOCKET_TIMEOUT)
 
         try:
+            authenticated = False
             while True:
                 message = recv_control(conn)
 
-                print(
-                    f"[{peer}] "
-                    f"{message.command} "
-                    f"{message.data}"
-                )
+                # HELLO may include a shared secret; never log message.data.
+                print(f"[{peer}] {message.command}")
+
+                if not authenticated:
+                    if message.command != COMMAND_HELLO:
+                        send_control(
+                            conn,
+                            RESPONSE_ERROR,
+                            {"message": "HELLO authentication is required before using LANSpeed"},
+                        )
+                        break
+                    authenticated = self.handle_hello(conn, message.data)
+                    if not authenticated:
+                        break
+                    continue
 
                 if message.command == COMMAND_HELLO:
-                    self.handle_hello(conn)
+                    send_control(
+                        conn,
+                        RESPONSE_ERROR,
+                        {"message": "HELLO has already been completed"},
+                    )
+                    break
 
-                elif message.command == COMMAND_LATENCY:
+                if message.command == COMMAND_LATENCY:
                     self.handle_latency(conn)
 
                 elif message.command == COMMAND_DOWNLOAD:
@@ -277,19 +325,26 @@ class LANSpeedServer:
 
             print(f"[-] Connection closed: {peer}")
 
-    @staticmethod
-    def handle_hello(
-        conn: socket.socket,
-    ) -> None:
-        """Handle HELLO."""
+    def handle_hello(self, conn: socket.socket, data: dict) -> bool:
+        """Authenticate the client when configured, then complete HELLO."""
+        supplied_token = data.get("auth_token")
+        if self.auth_token is not None:
+            if not isinstance(supplied_token, str) or not hmac.compare_digest(
+                supplied_token,
+                self.auth_token,
+            ):
+                send_control(conn, RESPONSE_ERROR, {"message": "Authentication failed"})
+                return False
+        elif supplied_token is not None:
+            send_control(
+                conn,
+                RESPONSE_ERROR,
+                {"message": "This server does not accept a client authentication token"},
+            )
+            return False
 
-        send_control(
-            conn,
-            RESPONSE_OK,
-            {
-                "type": "hello",
-            },
-        )
+        send_control(conn, RESPONSE_OK, {"type": "hello"})
+        return True
 
     @staticmethod
     def handle_latency(
@@ -427,6 +482,10 @@ def run_server(
     max_clients: int = DEFAULT_MAX_CLIENTS,
     max_transfer_duration: float = DEFAULT_MAX_TRANSFER_DURATION,
     max_transfer_bytes: int = DEFAULT_MAX_TRANSFER_BYTES,
+    tls_certfile: str | None = None,
+    tls_keyfile: str | None = None,
+    auth_token: str | None = None,
+    enable_udp: bool = True,
 ) -> None:
     """Run the LANSpeed server."""
 
@@ -436,6 +495,10 @@ def run_server(
         max_clients=max_clients,
         max_transfer_duration=max_transfer_duration,
         max_transfer_bytes=max_transfer_bytes,
+        tls_certfile=tls_certfile,
+        tls_keyfile=tls_keyfile,
+        auth_token=auth_token,
+        enable_udp=enable_udp,
     )
 
     server.start()

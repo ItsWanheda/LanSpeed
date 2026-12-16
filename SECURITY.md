@@ -75,7 +75,15 @@ The server listens for TCP connections and accepts protocol commands from connec
 * Do not run the server with unnecessary system privileges.
 * Review configuration before running LANSpeed on an unfamiliar network.
 
-> **LANSpeed is a network testing utility, not a security boundary, authentication system, or secure remote-access service.**
+### Optional TLS and Authentication (v0.6.0+)
+
+* TCP connections can use TLS 1.2 or newer. Clients verify the server certificate chain and hostname; do not disable certificate validation.
+* Optional client authentication uses a shared token stored in the `LANSPEED_AUTH_TOKEN` environment variable. Tokens must be at least 32 ASCII characters and are sent only after the TLS handshake.
+* Authenticated server mode requires TLS and requires UDP diagnostics to be disabled. UDP diagnostics remain unencrypted and unauthenticated.
+* Keep the server private key and shared token secret. Distribute the trusted CA/certificate to clients through a trusted channel.
+* TLS protects traffic in transit; it does not protect a compromised endpoint or replace firewall restrictions and operating-system access controls.
+
+> **LANSpeed is a network diagnostics tool. TLS and client authentication protect its TCP service, but do not turn it into a general-purpose secure remote-access service.**
 
 ---
 

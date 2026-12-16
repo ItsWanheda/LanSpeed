@@ -24,6 +24,7 @@ from .metrics import (
 )
 
 from .validation import is_finite_number
+from .security import create_client_ssl_context, validate_auth_token
 
 from .protocol import (
     COMMAND_LATENCY,
@@ -59,12 +60,20 @@ class ClientConfig:
         duration: float = DEFAULT_DURATION,
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         timeout: float = DEFAULT_SOCKET_TIMEOUT,
+        tls_enabled: bool = False,
+        ca_file: str | None = None,
+        server_hostname: str | None = None,
+        auth_token: str | None = None,
     ) -> None:
         self.host = host
         self.port = port
         self.duration = duration
         self.chunk_size = chunk_size
         self.timeout = timeout
+        self.tls_enabled = tls_enabled
+        self.ca_file = ca_file
+        self.server_hostname = server_hostname
+        self.auth_token = auth_token
 
     def validate(self) -> None:
         """Validate client configuration."""
@@ -93,6 +102,16 @@ class ClientConfig:
         if not is_finite_number(self.timeout) or self.timeout <= 0:
             raise ValueError("timeout must be finite and greater than zero")
 
+        if not isinstance(self.tls_enabled, bool):
+            raise ValueError("tls_enabled must be a boolean")
+        if self.ca_file and not self.tls_enabled:
+            raise ValueError("A CA file can only be used when TLS is enabled")
+        if self.server_hostname and not self.tls_enabled:
+            raise ValueError("server_hostname can only be used when TLS is enabled")
+        self.auth_token = validate_auth_token(self.auth_token)
+        if self.auth_token is not None and not self.tls_enabled:
+            raise ValueError("Client authentication requires TLS; refusing to send a token in plaintext")
+
 
 class LANSpeedClient:
     """Client for the LAN Speed Tester TCP server."""
@@ -115,22 +134,20 @@ class LANSpeedClient:
             return
 
         sock = socket.create_connection(
-            (
-                self.config.host,
-                self.config.port,
-            ),
+            (self.config.host, self.config.port),
             timeout=self.config.timeout,
         )
 
         try:
-            sock.settimeout(
-                self.config.timeout
-            )
-
-            send_hello(sock)
-
+            if self.config.tls_enabled:
+                context = create_client_ssl_context(self.config.ca_file)
+                sock = context.wrap_socket(
+                    sock,
+                    server_hostname=self.config.server_hostname or self.config.host,
+                )
+            sock.settimeout(self.config.timeout)
+            send_hello(sock, auth_token=self.config.auth_token)
             self._socket = sock
-
         except Exception:
             sock.close()
             raise
@@ -370,6 +387,10 @@ def run_speed_test(
     progress_callback: Optional[
         Callable[[str, int, float], None]
     ] = None,
+    tls_enabled: bool = False,
+    ca_file: str | None = None,
+    server_hostname: str | None = None,
+    auth_token: str | None = None,
 ) -> SpeedTestResult:
     """Convenience function for a complete speed test."""
 
@@ -379,6 +400,10 @@ def run_speed_test(
         duration=duration,
         chunk_size=chunk_size,
         timeout=timeout,
+        tls_enabled=tls_enabled,
+        ca_file=ca_file,
+        server_hostname=server_hostname,
+        auth_token=auth_token,
     )
 
     with LANSpeedClient(config) as client:

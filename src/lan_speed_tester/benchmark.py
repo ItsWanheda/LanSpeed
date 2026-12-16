@@ -206,6 +206,10 @@ def run_multi_stream_benchmark(
     chunk_size: int = DEFAULT_CHUNK_SIZE,
     timeout: float = DEFAULT_SOCKET_TIMEOUT,
     progress_callback: ProgressCallback | None = None,
+    tls_enabled: bool = False,
+    ca_file: str | None = None,
+    server_hostname: str | None = None,
+    auth_token: str | None = None,
 ) -> MultiStreamBenchmarkResult:
     """Run concurrent download and upload phases using independent TCP sockets.
 
@@ -231,6 +235,10 @@ def run_multi_stream_benchmark(
         duration=duration_seconds,
         chunk_size=chunk_size,
         timeout=timeout,
+        tls_enabled=tls_enabled,
+        ca_file=ca_file,
+        server_hostname=server_hostname,
+        auth_token=auth_token,
     )
 
     clients = [
@@ -314,6 +322,10 @@ def run_benchmark_suite(
     chunk_size: int | None = None,
     timeout: float = DEFAULT_SOCKET_TIMEOUT,
     progress_callback: SuiteProgressCallback | None = None,
+    tls_enabled: bool = False,
+    ca_file: str | None = None,
+    server_hostname: str | None = None,
+    auth_token: str | None = None,
 ) -> BenchmarkSuiteResult:
     """Run repeated multi-stream benchmarks using a named profile as defaults."""
 
@@ -378,6 +390,10 @@ def run_benchmark_suite(
                 chunk_size=selected_chunk_size,
                 timeout=timeout,
                 progress_callback=report,
+                tls_enabled=tls_enabled,
+                ca_file=ca_file,
+                server_hostname=server_hostname,
+                auth_token=auth_token,
             )
         )
 

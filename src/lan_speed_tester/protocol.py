@@ -42,6 +42,7 @@ from __future__ import annotations
 import json
 import math
 import socket
+import ssl
 import struct
 import time
 from dataclasses import dataclass
@@ -331,17 +332,20 @@ def expect_response(
 def send_hello(
     sock: socket.socket,
     client_name: str = "lan-speed-tester",
+    auth_token: str | None = None,
 ) -> ControlMessage:
-    """Perform the protocol handshake."""
+    """Perform the protocol handshake, optionally with a TLS-protected token."""
 
-    send_control(
-        sock,
-        COMMAND_HELLO,
-        {
-            "client": client_name,
-            "protocol_version": PROTOCOL_VERSION,
-        },
-    )
+    data = {
+        "client": client_name,
+        "protocol_version": PROTOCOL_VERSION,
+    }
+    if auth_token is not None:
+        if not isinstance(sock, ssl.SSLSocket):
+            raise ProtocolError("Authentication tokens may only be sent over TLS")
+        data["auth_token"] = auth_token
+
+    send_control(sock, COMMAND_HELLO, data)
 
     return expect_response(
         sock,
