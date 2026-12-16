@@ -41,7 +41,6 @@ from .protocol import (
     RESPONSE_READY,
     recv_control,
     recv_control_until,
-    recv_exact,
     recv_exact_until,
     send_control,
 )
@@ -378,7 +377,7 @@ class LANSpeedServer:
         try:
             while True:
                 try:
-                    raw_size = recv_exact_until(conn, 4, completion_deadline, max_timeout)
+                    raw_size = recv_exact_until(conn, 4, transfer_deadline, max_timeout)
                 except socket.timeout as exc:
                     raise ProtocolError("Upload exceeded its server-enforced duration limit") from exc
 

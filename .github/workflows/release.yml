@@ -78,7 +78,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
-          RELEASE_TARGET: ${{ inputs.target }}
         shell: bash
         run: |
           tag="v${RELEASE_VERSION}"
@@ -86,7 +85,8 @@ jobs:
             echo "Release $tag already exists." >&2
             exit 1
           fi
+          target_sha="$(git rev-parse HEAD)"
           gh release create "$tag" dist/* \
-            --target "$GITHUB_SHA" \
+            --target "$target_sha" \
             --title "LANSpeed $tag" \
             --generate-notes

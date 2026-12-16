@@ -185,6 +185,7 @@ class SecurityLimitTests(unittest.TestCase):
             b'{"version":2,"command":"","data":{}}',
             b'{"version":2,"command":"TEST","data":[]}',
             b'{"version":1,"command":"TEST","data":{}}',
+            b'{"version":2,"command":"TEST","data":{"duration":1e999}}',
         )
         for payload in payloads:
             with self.subTest(payload=payload):

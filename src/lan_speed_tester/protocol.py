@@ -40,6 +40,7 @@ UPLOAD:
 from __future__ import annotations
 
 import json
+import math
 import socket
 import struct
 import time
@@ -121,6 +122,7 @@ class ControlMessage:
                 parse_constant=lambda value: (_ for _ in ()).throw(
                     ValueError(f"Non-finite JSON number: {value}")
                 ),
+                parse_float=_parse_finite_float,
             )
         except (
             UnicodeDecodeError,
@@ -159,6 +161,14 @@ class ControlMessage:
             command=command,
             data=data,
         )
+
+
+def _parse_finite_float(value: str) -> float:
+    """Parse a JSON float and reject numeric overflow to infinity."""
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite JSON number")
+    return number
 
 
 def recv_exact(
