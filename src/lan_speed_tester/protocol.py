@@ -42,8 +42,11 @@ from __future__ import annotations
 import json
 import socket
 import struct
+import time
 from dataclasses import dataclass
 from typing import Any
+
+from .validation import is_finite_number
 
 
 PROTOCOL_VERSION = 2
@@ -195,6 +198,48 @@ def recv_exact(
     return bytes(chunks)
 
 
+
+def recv_exact_until(
+    sock: socket.socket,
+    size: int,
+    deadline: float,
+    max_timeout: float = 30.0,
+) -> bytes:
+    """Receive exactly size bytes without allowing slow-drip deadline resets."""
+    if size < 0:
+        raise ValueError("size must not be negative")
+    if size == 0:
+        return b""
+
+    chunks = bytearray()
+    while len(chunks) < size:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise socket.timeout("Receive deadline exceeded")
+        sock.settimeout(min(max_timeout, remaining))
+        chunk = sock.recv(size - len(chunks))
+        if not chunk:
+            raise ConnectionError("Connection closed while receiving data")
+        chunks.extend(chunk)
+    return bytes(chunks)
+
+
+def recv_control_until(
+    sock: socket.socket,
+    deadline: float,
+    max_timeout: float = 30.0,
+) -> ControlMessage:
+    """Receive and decode one control frame before an absolute deadline."""
+    raw_size = recv_exact_until(sock, HEADER_SIZE, deadline, max_timeout)
+    message_size = struct.unpack("!I", raw_size)[0]
+    if message_size <= 0:
+        raise ProtocolError("Invalid control message size")
+    if message_size > MAX_CONTROL_MESSAGE:
+        raise ProtocolError("Control message is too large")
+    payload = recv_exact_until(sock, message_size, deadline, max_timeout)
+    return ControlMessage.decode(payload)
+
+
 def send_control(
     sock: socket.socket,
     command: str,
@@ -330,15 +375,11 @@ def send_download_request(
 ) -> None:
     """Request a download stream."""
 
-    if duration_seconds <= 0:
-        raise ValueError(
-            "duration_seconds must be greater than zero"
-        )
+    if not is_finite_number(duration_seconds) or duration_seconds <= 0:
+        raise ValueError("duration_seconds must be finite and greater than zero")
 
-    if chunk_size <= 0:
-        raise ValueError(
-            "chunk_size must be greater than zero"
-        )
+    if type(chunk_size) is not int or chunk_size <= 0:
+        raise ValueError("chunk_size must be a positive integer")
 
     if chunk_size > MAX_TRANSFER_CHUNK:
         raise ValueError(
@@ -362,15 +403,11 @@ def send_upload_request(
 ) -> None:
     """Request an upload receiver."""
 
-    if duration_seconds <= 0:
-        raise ValueError(
-            "duration_seconds must be greater than zero"
-        )
+    if not is_finite_number(duration_seconds) or duration_seconds <= 0:
+        raise ValueError("duration_seconds must be finite and greater than zero")
 
-    if chunk_size <= 0:
-        raise ValueError(
-            "chunk_size must be greater than zero"
-        )
+    if type(chunk_size) is not int or chunk_size <= 0:
+        raise ValueError("chunk_size must be a positive integer")
 
     if chunk_size > MAX_TRANSFER_CHUNK:
         raise ValueError(

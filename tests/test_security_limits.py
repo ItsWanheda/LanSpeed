@@ -7,6 +7,7 @@ from lan_speed_tester.client import ClientConfig, LANSpeedClient
 from lan_speed_tester.protocol import (
     ControlMessage,
     ProtocolError,
+    RESPONSE_DONE,
     RESPONSE_ERROR,
     recv_control,
     send_control,
@@ -80,6 +81,75 @@ class SecurityLimitTests(unittest.TestCase):
             server.handle_download(NoWriteSocket(), {"duration": float("inf"), "chunk_size": 1})
         with self.assertRaisesRegex(ProtocolError, "finite"):
             server.handle_upload(NoWriteSocket(), {"duration": float("nan")})
+
+    def test_server_rejects_mismatched_upload_byte_count(self):
+        class FakeSocket:
+            def __init__(self):
+                self.buffer = (
+                    (3).to_bytes(4, "big") + b"abc"
+                    + (0).to_bytes(4, "big")
+                    + ControlMessage(RESPONSE_DONE, {"bytes": 4}).encode()
+                )
+                self.timeout = None
+
+            def settimeout(self, value):
+                self.timeout = value
+
+            def gettimeout(self):
+                return self.timeout
+
+            def sendall(self, _data):
+                pass
+
+            def recv(self, size):
+                result = self.buffer[:size]
+                self.buffer = self.buffer[size:]
+                return result
+
+        server = LANSpeedServer(host="127.0.0.1", port=0)
+        with self.assertRaisesRegex(ProtocolError, "byte-count mismatch"):
+            server.handle_upload(FakeSocket(), {"duration": 1.0})
+
+    def test_interrupted_upload_payload_is_rejected(self):
+        class InterruptedSocket:
+            def __init__(self):
+                self.parts = [(4).to_bytes(4, "big"), b"ab"]
+                self.timeout = None
+
+            def settimeout(self, value):
+                self.timeout = value
+
+            def gettimeout(self):
+                return self.timeout
+
+            def sendall(self, _data):
+                pass
+
+            def recv(self, size):
+                if not self.parts:
+                    return b""
+                value = self.parts.pop(0)
+                return value[:size]
+
+        server = LANSpeedServer(host="127.0.0.1", port=0)
+        with self.assertRaises(ConnectionError):
+            server.handle_upload(InterruptedSocket(), {"duration": 1.0})
+
+    def test_server_rejects_transfer_duration_above_policy(self):
+        server = LANSpeedServer(host="127.0.0.1", port=0, max_transfer_duration=0.5)
+
+        class NoWriteSocket:
+            def sendall(self, _data):
+                raise AssertionError("request must be rejected before writing")
+
+            def gettimeout(self):
+                return None
+
+            def settimeout(self, _value):
+                pass
+
+        with self.assertRaisesRegex(ProtocolError, "no greater than"):
+            server.handle_download(NoWriteSocket(), {"duration": 0.6, "chunk_size": 1})
 
     def test_client_configuration_rejects_non_finite_values(self):
         for value in (float("nan"), float("inf"), float("-inf")):

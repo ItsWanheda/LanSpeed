@@ -19,13 +19,13 @@ Protocol:
 
 from __future__ import annotations
 
-import math
 import socket
 import threading
 import time
 from typing import Optional
 
 from .udp import UDPEchoServer
+from .validation import is_finite_number
 
 from .protocol import (
     COMMAND_DOWNLOAD,
@@ -40,7 +40,9 @@ from .protocol import (
     RESPONSE_OK,
     RESPONSE_READY,
     recv_control,
+    recv_control_until,
     recv_exact,
+    recv_exact_until,
     send_control,
 )
 
@@ -78,7 +80,7 @@ class LANSpeedServer:
             raise ValueError("max_transfer_bytes must be a positive integer")
         if (
             type(max_transfer_duration) not in (int, float)
-            or not math.isfinite(max_transfer_duration)
+            or not is_finite_number(max_transfer_duration)
             or max_transfer_duration <= 0
         ):
             raise ValueError("max_transfer_duration must be finite and greater than zero")
@@ -309,7 +311,7 @@ class LANSpeedServer:
         duration = data.get("duration")
         if (
             type(duration) not in (int, float)
-            or not math.isfinite(duration)
+            or not is_finite_number(duration)
             or duration <= 0
             or duration > self.max_transfer_duration
         ):
@@ -332,15 +334,25 @@ class LANSpeedServer:
         })
 
         total_bytes = 0
-        started = time.perf_counter()
+        started = time.monotonic()
+        deadline = started + duration
         payload = b"\x00" * requested_chunk_size
-        while time.perf_counter() - started < duration and total_bytes < self.max_transfer_bytes:
-            current_size = min(len(payload), self.max_transfer_bytes - total_bytes)
-            chunk = payload[:current_size]
-            conn.sendall(current_size.to_bytes(4, "big", signed=False) + chunk)
-            total_bytes += current_size
+        original_timeout = conn.gettimeout()
+        max_timeout = original_timeout if original_timeout is not None and original_timeout > 0 else SOCKET_TIMEOUT
+        try:
+            while time.monotonic() < deadline and total_bytes < self.max_transfer_bytes:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                conn.settimeout(min(max_timeout, remaining))
+                current_size = min(len(payload), self.max_transfer_bytes - total_bytes)
+                chunk = payload[:current_size]
+                conn.sendall(current_size.to_bytes(4, "big", signed=False) + chunk)
+                total_bytes += current_size
+        finally:
+            conn.settimeout(original_timeout)
 
-        elapsed = time.perf_counter() - started
+        elapsed = time.monotonic() - started
         conn.sendall((0).to_bytes(4, "big", signed=False))
         send_control(conn, RESPONSE_DONE, {
             "type": "download",
@@ -359,56 +371,55 @@ class LANSpeedServer:
         })
 
         total_bytes = 0
-        deadline = time.monotonic() + duration + UPLOAD_COMPLETION_GRACE
-        original_timeout = SOCKET_TIMEOUT
-        conn.settimeout(min(original_timeout, duration + UPLOAD_COMPLETION_GRACE))
+        transfer_deadline = time.monotonic() + duration + 0.25
+        completion_deadline = transfer_deadline + UPLOAD_COMPLETION_GRACE
+        original_timeout = conn.gettimeout()
+        max_timeout = original_timeout if original_timeout is not None and original_timeout > 0 else SOCKET_TIMEOUT
         try:
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise ProtocolError("Upload exceeded its server-enforced duration limit")
-                conn.settimeout(min(original_timeout, remaining))
                 try:
-                    raw_size = recv_exact(conn, 4)
+                    raw_size = recv_exact_until(conn, 4, completion_deadline, max_timeout)
                 except socket.timeout as exc:
                     raise ProtocolError("Upload exceeded its server-enforced duration limit") from exc
 
                 chunk_size = int.from_bytes(raw_size, "big", signed=False)
                 if chunk_size == 0:
                     break
+                if time.monotonic() > transfer_deadline:
+                    raise ProtocolError("Upload exceeded its server-enforced duration limit")
                 if chunk_size > MAX_TRANSFER_CHUNK:
                     raise ProtocolError("Client sent an oversized upload chunk")
                 if total_bytes + chunk_size > self.max_transfer_bytes:
                     raise ProtocolError("Upload exceeds the server byte limit")
+
                 try:
-                    chunk = recv_exact(conn, chunk_size)
+                    chunk = recv_exact_until(conn, chunk_size, transfer_deadline, max_timeout)
                 except socket.timeout as exc:
-                    raise ProtocolError("Upload chunk was interrupted or exceeded its time limit") from exc
+                    raise ProtocolError("Upload chunk exceeded its transfer deadline") from exc
                 total_bytes += len(chunk)
 
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise ProtocolError("Upload exceeded its server-enforced duration limit")
-            conn.settimeout(min(original_timeout, remaining))
-            done_message = recv_control(conn)
+            try:
+                done_message = recv_control_until(conn, completion_deadline, max_timeout)
+            except socket.timeout as exc:
+                raise ProtocolError("Upload completion acknowledgement timed out") from exc
             if done_message.command != RESPONSE_DONE:
                 raise ProtocolError("Expected DONE after upload")
+
             client_bytes = done_message.data.get("bytes")
             if type(client_bytes) is not int or client_bytes != total_bytes:
                 raise ProtocolError(
                     f"Upload byte-count mismatch: client reported {client_bytes!r}, "
                     f"server received {total_bytes}"
                 )
+
             send_control(conn, RESPONSE_DONE, {
                 "type": "upload",
                 "bytes": total_bytes,
                 "limit_reached": total_bytes >= self.max_transfer_bytes,
             })
         finally:
-            try:
-                conn.settimeout(original_timeout)
-            except OSError:
-                pass
+            conn.settimeout(original_timeout)
+
 
 
 def run_server(
